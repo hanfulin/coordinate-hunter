@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>座标猎人</title>
+<style>
+  :root {
+    --bg: #0f0f0f;
+    --fg: #f4f4f4;
+    --chalk: #e8e3d8;
+    --accent: #ff8a3d;
+    --grid: #555;
+    --hit: #ff8a3d;
+    --miss: #666;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--chalk);
+    font-family: "Comic Sans MS", "Kaiti SC", "楷体", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px;
+  }
+  h1 {
+    color: var(--accent);
+    letter-spacing: 4px;
+    margin: 10px 0 4px;
+    text-shadow: 2px 2px 0 #000;
+  }
+  .subtitle { opacity: 0.7; margin-bottom: 16px; font-size: 14px; }
+  .stats {
+    display: flex;
+    gap: 28px;
+    font-size: 18px;
+    margin-bottom: 14px;
+  }
+  .stats b { color: var(--accent); }
+  .board-wrap {
+    background: #1a1a1a;
+    border: 2px dashed var(--chalk);
+    padding: 14px;
+    border-radius: 8px;
+  }
+  canvas {
+    background: #0f0f0f;
+    display: block;
+    cursor: crosshair;
+  }
+  .controls {
+    margin-top: 18px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  input[type="text"] {
+    background: #1a1a1a;
+    color: var(--chalk);
+    border: 1px solid var(--chalk);
+    border-radius: 4px;
+    padding: 8px 12px;
+    font-size: 18px;
+    width: 160px;
+    text-align: center;
+    font-family: inherit;
+  }
+  input[type="text"]:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  button {
+    background: transparent;
+    color: var(--accent);
+    border: 2px solid var(--accent);
+    border-radius: 4px;
+    padding: 8px 18px;
+    font-size: 16px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+  }
+  button:hover { background: var(--accent); color: #000; }
+  button:disabled { opacity: 0.3; cursor: not-allowed; }
+  .log {
+    margin-top: 16px;
+    height: 80px;
+    width: 100%;
+    max-width: 520px;
+    overflow-y: auto;
+    font-size: 14px;
+    background: #1a1a1a;
+    border: 1px dashed #444;
+    padding: 8px 12px;
+    border-radius: 4px;
+  }
+  .log .hit { color: var(--accent); }
+  .log .miss { opacity: 0.6; }
+  .log .bad { color: #ff6464; }
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.85);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    text-align: center;
+  }
+  .overlay.show { display: flex; }
+  .overlay h2 {
+    color: var(--accent);
+    font-size: 48px;
+    margin: 0 0 12px;
+    text-shadow: 3px 3px 0 #000;
+  }
+  .overlay p { font-size: 22px; margin: 8px 0; }
+  .overlay button { margin-top: 20px; font-size: 20px; padding: 10px 28px; }
+</style>
+</head>
+<body>
+  <h1>座 标 猎 人</h1>
+  <div class="subtitle">11 × 11 整数格点 · x,y ∈ [-5, 5] · 60 秒 · 10 个隐藏点</div>
+
+  <div class="stats">
+    <div>⏱ <b id="timer">60</b> 秒</div>
+    <div>🎯 命中 <b id="score">0</b> / 10</div>
+    <div>🏹 出手 <b id="shots">0</b></div>
+  </div>
+
+  <div class="board-wrap">
+    <canvas id="board" width="520" height="520"></canvas>
+  </div>
+
+  <div class="controls">
+    <input type="text" id="guess" placeholder="例: 2,-3" autocomplete="off">
+    <button id="fire">开火</button>
+    <button id="restart">重新开始</button>
+  </div>
+
+  <div class="log" id="log"></div>
+
+  <div class="overlay" id="overlay">
+    <h2 id="endTitle">时间到!</h2>
+    <p>最终得分:<b id="finalScore" style="color:var(--accent)"></b> / 10</p>
+    <p id="finalDetail" style="opacity:0.7"></p>
+    <button id="overlayRestart">再来一局</button>
+  </div>
+
+<script>
+(function () {
+  const N = 11, MIN = -5, MAX = 5, TOTAL_TARGETS = 10, DURATION = 60;
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const PAD = 30;
+  const cell = (W - PAD * 2) / (N - 1);
+
+  const elTimer = document.getElementById('timer');
+  const elScore = document.getElementById('score');
+  const elShots = document.getElementById('shots');
+  const elGuess = document.getElementById('guess');
+  const elFire = document.getElementById('fire');
+  const elRestart = document.getElementById('restart');
+  const elLog = document.getElementById('log');
+  const overlay = document.getElementById('overlay');
+  const elFinalScore = document.getElementById('finalScore');
+  const elFinalDetail = document.getElementById('finalDetail');
+  const elEndTitle = document.getElementById('endTitle');
+  const elOverlayRestart = document.getElementById('overlayRestart');
+
+  let targets = [];
+  let hits = [];
+  let misses = [];
+  let shotsFired = 0;
+  let timeLeft = DURATION;
+  let running = false;
+  let timerId = null;
+
+  function toPx(x, y) {
+    const px = PAD + (x - MIN) * cell;
+    const py = PAD + (MAX - y) * cell;
+    return [px, py];
+  }
+
+  function drawBoard() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = '#3a3a3a';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < N; i++) {
+      const p = PAD + i * cell;
+      ctx.beginPath(); ctx.moveTo(p, PAD); ctx.lineTo(p, H - PAD); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(PAD, p); ctx.lineTo(W - PAD, p); ctx.stroke();
+    }
+    ctx.strokeStyle = '#e8e3d8';
+    ctx.lineWidth = 2;
+    const [ox, oy] = toPx(0, 0);
+    ctx.beginPath(); ctx.moveTo(PAD, oy); ctx.lineTo(W - PAD, oy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(ox, PAD); ctx.lineTo(ox, H - PAD); ctx.stroke();
+
+    ctx.fillStyle = '#e8e3d8';
+    ctx.font = '12px "Comic Sans MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let x = MIN; x <= MAX; x++) {
+      if (x === 0) continue;
+      const [px, py] = toPx(x, 0);
+      ctx.fillText(x, px, py + 14);
+    }
+    for (let y = MIN; y <= MAX; y++) {
+      if (y === 0) continue;
+      const [px, py] = toPx(0, y);
+      ctx.fillText(y, px - 14, py);
+    }
+    ctx.fillText('O', ox - 12, oy + 12);
+
+    ctx.fillStyle = '#ff8a3d';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('x', W - PAD + 12, oy);
+    ctx.fillText('y', ox, PAD - 12);
+
+    misses.forEach(([x, y]) => {
+      const [px, py] = toPx(x, y);
+      ctx.strokeStyle = '#666';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(px - 5, py - 5); ctx.lineTo(px + 5, py + 5);
+      ctx.moveTo(px + 5, py - 5); ctx.lineTo(px - 5, py + 5);
+      ctx.stroke();
+    });
+
+    hits.forEach(([x, y]) => {
+      const [px, py] = toPx(x, y);
+      ctx.fillStyle = '#ff8a3d';
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+  }
+
+  function genTargets() {
+    const all = [];
+    for (let x = MIN; x <= MAX; x++)
+      for (let y = MIN; y <= MAX; y++) all.push([x, y]);
+    for (let i = all.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [all[i], all[j]] = [all[j], all[i]];
+    }
+    return all.slice(0, TOTAL_TARGETS);
+  }
+
+  function log(html, cls) {
+    const div = document.createElement('div');
+    div.className = cls || '';
+    div.innerHTML = html;
+    elLog.appendChild(div);
+    elLog.scrollTop = elLog.scrollHeight;
+  }
+
+  function parseGuess(s) {
+    s = (s || '').trim().replace(/[(){}\[\]\s]/g, '');
+    s = s.replace(/[，、]/g, ',');
+    const m = s.match(/^(-?\d+),(-?\d+)$/);
+    if (!m) return null;
+    const x = parseInt(m[1], 10), y = parseInt(m[2], 10);
+    if (x < MIN || x > MAX || y < MIN || y > MAX) return null;
+    return [x, y];
+  }
+
+  function eqPoint(a, b) { return a[0] === b[0] && a[1] === b[1]; }
+
+  function fire() {
+    if (!running) return;
+    const raw = elGuess.value;
+    const pt = parseGuess(raw);
+    elGuess.value = '';
+    elGuess.focus();
+    if (!pt) {
+      log('⚠ 格式不对:「' + raw + '」(请输入如 2,-3)', 'bad');
+      return;
+    }
+    if (hits.some(h => eqPoint(h, pt)) || misses.some(m => eqPoint(m, pt))) {
+      log('· (' + pt[0] + ',' + pt[1] + ') 已经打过了', 'miss');
+      return;
+    }
+    shotsFired++;
+    elShots.textContent = shotsFired;
+    if (targets.some(t => eqPoint(t, pt))) {
+      hits.push(pt);
+      elScore.textContent = hits.length;
+      log('🎯 命中 (' + pt[0] + ',' + pt[1] + ')!', 'hit');
+      if (hits.length === TOTAL_TARGETS) endGame(true);
+    } else {
+      misses.push(pt);
+      log('✗ 未命中 (' + pt[0] + ',' + pt[1] + ')', 'miss');
+    }
+    drawBoard();
+  }
+
+  function tick() {
+    timeLeft--;
+    elTimer.textContent = timeLeft;
+    if (timeLeft <= 0) endGame(false);
+  }
+
+  function endGame(allFound) {
+    running = false;
+    clearInterval(timerId);
+    targets.forEach(t => {
+      if (!hits.some(h => eqPoint(h, t))) {
+        const [px, py] = toPx(t[0], t[1]);
+        ctx.strokeStyle = '#ff8a3d';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(px, py, 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    });
+    elEndTitle.textContent = allFound ? '全部击中!' : '时间到!';
+    elFinalScore.textContent = hits.length;
+    const acc = shotsFired ? Math.round(hits.length / shotsFired * 100) : 0;
+    elFinalDetail.textContent = '出手 ' + shotsFired + ' 次 · 命中率 ' + acc + '%';
+    overlay.classList.add('show');
+  }
+
+  function start() {
+    targets = genTargets();
+    hits = []; misses = [];
+    shotsFired = 0;
+    timeLeft = DURATION;
+    elScore.textContent = 0;
+    elShots.textContent = 0;
+    elTimer.textContent = DURATION;
+    elLog.innerHTML = '';
+    overlay.classList.remove('show');
+    drawBoard();
+    log('🚀 游戏开始!10 个目标已隐藏,60 秒倒数。', 'hit');
+    running = true;
+    clearInterval(timerId);
+    timerId = setInterval(tick, 1000);
+    elGuess.focus();
+  }
+
+  elFire.addEventListener('click', fire);
+  elGuess.addEventListener('keydown', e => { if (e.key === 'Enter') fire(); });
+  elRestart.addEventListener('click', start);
+  elOverlayRestart.addEventListener('click', start);
+
+  start();
+})();
+</script>
+</body>
+</html>
